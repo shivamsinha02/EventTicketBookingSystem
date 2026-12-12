@@ -1,10 +1,10 @@
 from uuid import UUID
 
-from pwdlib import PasswordHash
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.security import hash_password
 from app.models import User
 from app.schemas import UserCreate, UserUpdate
 from app.services.exceptions import ConflictError, NotFoundError, violated_constraint
@@ -13,15 +13,10 @@ from app.services.transactions import service_transaction
 
 
 class UserService:
-    def __init__(self) -> None:
-        self._password_hasher = PasswordHash.recommended()
-
     def create_user(self, session: Session, user_data: UserCreate) -> User:
         user = User(
             email=str(user_data.email),
-            hashed_password=self._password_hasher.hash(
-                user_data.password.get_secret_value()
-            ),
+            hashed_password=hash_password(user_data.password.get_secret_value()),
         )
         try:
             with service_transaction(session):
@@ -32,6 +27,11 @@ class UserService:
                 raise
             raise ConflictError("A user with this email already exists.") from None
         return user
+
+    def get_user_by_email(self, session: Session, email: str) -> User | None:
+        normalized_email = email.strip().lower()
+        with service_transaction(session):
+            return session.scalar(select(User).where(User.email == normalized_email))
 
     def get_user(self, session: Session, user_id: UUID) -> User:
         with service_transaction(session):
@@ -57,7 +57,7 @@ class UserService:
         changes = user_data.model_dump(exclude_unset=True)
         password = changes.pop("password", None)
         if password is not None:
-            hashed_password = self._password_hasher.hash(password.get_secret_value())
+            hashed_password = hash_password(password.get_secret_value())
 
         try:
             with service_transaction(session):

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
     database_url: str
     test_database_url: str | None = None
+    jwt_secret: SecretStr = Field(min_length=32)
+    jwt_access_token_minutes: int = Field(default=30, gt=0)
 
     @field_validator("database_url", "test_database_url")
     @classmethod
