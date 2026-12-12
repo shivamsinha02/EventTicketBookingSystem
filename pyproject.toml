@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "event-ticket-booking-system"
+version = "0.1.0"
+description = "Event Ticket Booking System backend"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "pydantic==2.10.4",
+    "pydantic-settings==2.7.1",
+    "SQLAlchemy==2.0.36",
+    "alembic==1.14.1",
+    "psycopg[binary]==3.2.3",
+    "PyJWT==2.10.1",
+    "pwdlib[argon2]==0.2.1",
+    "anyio==4.10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "httpx==0.28.1",
+    "pytest-cov==6.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
