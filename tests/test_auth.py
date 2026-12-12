@@ -90,6 +90,26 @@ def test_registration_returns_safe_user_response_and_normalizes_email(
     assert verify_password("correct-horse-battery", user.hashed_password)
 
 
+def test_assessment_auth_routes_support_api_prefix(
+    auth_client: tuple[TestClient, Session],
+) -> None:
+    client, _ = auth_client
+    email = f"{uuid4().hex}@example.com"
+
+    registration = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "correct-horse-battery"},
+    )
+    login_response = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "correct-horse-battery"},
+    )
+
+    assert registration.status_code == 201
+    assert login_response.status_code == 200
+    assert login_response.json()["token_type"] == "bearer"
+
+
 def test_registration_rejects_short_password_and_duplicate_email(
     auth_client: tuple[TestClient, Session],
 ) -> None:

@@ -78,6 +78,10 @@ class EventUpdate(InputSchema):
         return self
 
 
+class AddSeatsRequest(InputSchema):
+    additional_seats: int = Field(gt=0, strict=True)
+
+
 class EventResponse(ResponseSchema):
     id: UUID
     event_code: str

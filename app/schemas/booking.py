@@ -13,6 +13,10 @@ class BookingCreate(InputSchema):
     tickets: int = Field(gt=0, strict=True)
 
 
+class EventBookingCreate(InputSchema):
+    tickets: int = Field(gt=0, strict=True)
+
+
 class BookingUpdate(InputSchema):
     status: BookingStatus
 

@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import Select, exists, func, or_, select
@@ -20,10 +21,15 @@ class EventService:
         *,
         category: str | None,
         search: str | None,
+        name: str | None,
+        venue: str | None,
         starts_after: datetime | None,
         starts_before: datetime | None,
+        min_price: Decimal | None,
+        max_price: Decimal | None,
         status: EventStatus | None,
         published_only: bool,
+        upcoming_only: bool,
     ) -> list[ColumnElement[bool]]:
         conditions: list[ColumnElement[bool]] = []
         if category is not None:
@@ -36,14 +42,30 @@ class EventService:
                     Event.description.ilike(search_term),
                 )
             )
+        if name is not None:
+            conditions.append(Event.name.ilike(f"%{name.strip()}%"))
+        if venue is not None:
+            venue_term = f"%{venue.strip()}%"
+            conditions.append(
+                or_(
+                    Event.venue_name.ilike(venue_term),
+                    Event.venue_address.ilike(venue_term),
+                )
+            )
         if starts_after is not None:
             conditions.append(Event.starts_at >= starts_after)
         if starts_before is not None:
             conditions.append(Event.starts_at < starts_before)
+        if min_price is not None:
+            conditions.append(Event.ticket_price >= min_price)
+        if max_price is not None:
+            conditions.append(Event.ticket_price <= max_price)
         if status is not None:
             conditions.append(Event.status == status)
         elif published_only:
             conditions.append(Event.status == EventStatus.PUBLISHED)
+        if upcoming_only:
+            conditions.append(Event.starts_at > datetime.now(timezone.utc))
         return conditions
 
     @staticmethod
@@ -92,19 +114,29 @@ class EventService:
         limit: int = 20,
         category: str | None = None,
         search: str | None = None,
+        name: str | None = None,
+        venue: str | None = None,
         starts_after: datetime | None = None,
         starts_before: datetime | None = None,
+        min_price: Decimal | None = None,
+        max_price: Decimal | None = None,
         status: EventStatus | None = None,
         published_only: bool = False,
+        upcoming_only: bool = False,
     ) -> list[Event]:
         validate_pagination(offset, limit)
         conditions = self._event_conditions(
             category=category,
             search=search,
+            name=name,
+            venue=venue,
             starts_after=starts_after,
             starts_before=starts_before,
+            min_price=min_price,
+            max_price=max_price,
             status=status,
             published_only=published_only,
+            upcoming_only=upcoming_only,
         )
         with service_transaction(session):
             statement = (
@@ -124,19 +156,29 @@ class EventService:
         limit: int = 20,
         category: str | None = None,
         search: str | None = None,
+        name: str | None = None,
+        venue: str | None = None,
         starts_after: datetime | None = None,
         starts_before: datetime | None = None,
+        min_price: Decimal | None = None,
+        max_price: Decimal | None = None,
         status: EventStatus | None = None,
         published_only: bool = False,
+        upcoming_only: bool = False,
     ) -> list[tuple[Event, int]]:
         validate_pagination(offset, limit)
         conditions = self._event_conditions(
             category=category,
             search=search,
+            name=name,
+            venue=venue,
             starts_after=starts_after,
             starts_before=starts_before,
+            min_price=min_price,
+            max_price=max_price,
             status=status,
             published_only=published_only,
+            upcoming_only=upcoming_only,
         )
         with service_transaction(session):
             statement = (
@@ -204,6 +246,26 @@ class EventService:
             if violated_constraint(error) != "ix_events_event_code":
                 raise
             raise ConflictError("An event with this event code already exists.") from None
+        return event
+
+    def add_seats(
+        self, session: Session, event_id: UUID, *, additional_seats: int
+    ) -> Event:
+        if additional_seats <= 0:
+            raise ConflictError("Additional seats must be positive.")
+        with service_transaction(session):
+            event = session.scalar(
+                select(Event)
+                .where(Event.id == event_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if event is None:
+                raise NotFoundError("Event not found.")
+            if additional_seats > 2_147_483_647 - event.total_seats:
+                raise ConflictError("Event capacity exceeds the supported range.")
+            event.total_seats += additional_seats
+            session.flush()
         return event
 
     def delete_event(self, session: Session, event_id: UUID) -> None:

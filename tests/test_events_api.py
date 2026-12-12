@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -129,6 +130,133 @@ def test_admin_can_create_event_and_response_includes_remaining_seats(
     )
     assert duplicate.status_code == 409
     assert invalid.status_code == 422
+
+
+def test_assessment_event_paths_cover_create_list_search_update_add_seats_and_delete(
+    event_client: tuple[TestClient, Session],
+) -> None:
+    client, session = event_client
+    admin_headers = create_identity(session, UserRole.ADMIN)
+    starts_at = datetime.now(timezone.utc) + timedelta(days=8)
+    created = client.post(
+        "/api/events",
+        json=event_data(
+            name="Assessment Jazz Night",
+            venue_name="Riverside Hall",
+            category="Jazz",
+            starts_at=starts_at,
+            ticket_price="27.50",
+            total_seats=5,
+            status=EventStatus.PUBLISHED,
+        ),
+        headers=admin_headers,
+    )
+    assert created.status_code == 201
+    event_id = created.json()["id"]
+    past = create_event_in_service(
+        session,
+        starts_at=datetime.now(timezone.utc) - timedelta(days=1),
+        name="Past concert",
+    )
+
+    upcoming = client.get("/api/events", headers=admin_headers)
+    search = client.get(
+        "/api/events/search",
+        params={
+            "name": "Jazz Night",
+            "venue": "Riverside",
+            "category": "Jazz",
+            "date": starts_at.date().isoformat(),
+            "min_price": "25.00",
+            "max_price": "30.00",
+        },
+        headers=admin_headers,
+    )
+    updated = client.put(
+        f"/api/events/{event_id}",
+        json={"name": "Assessment Jazz Evening"},
+        headers=admin_headers,
+    )
+    added_seats = client.post(
+        f"/api/events/{event_id}/add-seats",
+        json={"additional_seats": 4},
+        headers=admin_headers,
+    )
+    deleted = client.delete(f"/api/events/{event_id}", headers=admin_headers)
+
+    assert any(item["id"] == event_id for item in upcoming.json())
+    assert all(item["id"] != str(past.id) for item in upcoming.json())
+    assert search.status_code == 200
+    assert [item["id"] for item in search.json()] == [event_id]
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Assessment Jazz Evening"
+    assert added_seats.status_code == 200
+    assert added_seats.json()["total_seats"] == 9
+    assert added_seats.json()["remaining_seats"] == 9
+    assert deleted.status_code == 204
+
+
+def test_assessment_event_search_filters_upcoming_by_price_and_rejects_bad_ranges(
+    event_client: tuple[TestClient, Session],
+) -> None:
+    client, session = event_client
+    headers = create_identity(session, UserRole.CUSTOMER)
+    starts_at = datetime.now(timezone.utc) + timedelta(days=9)
+    matching = create_event_in_service(
+        session,
+        starts_at=starts_at,
+        category="Comedy",
+        name="Price Filter Comedy",
+    )
+    session_event = session.get(Event, matching.id)
+    assert session_event is not None
+    session_event.venue_name = "Downtown Theatre"
+    session_event.ticket_price = Decimal("32.00")
+    session.flush()
+
+    valid = client.get(
+        "/api/events/search",
+        params={
+            "name": "Comedy",
+            "venue": "Downtown",
+            "category": "Comedy",
+            "date": starts_at.date().isoformat(),
+            "min_price": "30.00",
+            "max_price": "35.00",
+        },
+        headers=headers,
+    )
+    invalid_price_range = client.get(
+        "/api/events/search",
+        params={"min_price": "40.00", "max_price": "20.00"},
+        headers=headers,
+    )
+
+    assert valid.status_code == 200
+    assert [item["id"] for item in valid.json()] == [str(matching.id)]
+    assert invalid_price_range.status_code == 422
+
+
+def test_assessment_event_mutations_require_admin_and_added_seats_are_positive(
+    event_client: tuple[TestClient, Session],
+) -> None:
+    client, session = event_client
+    customer_headers = create_identity(session, UserRole.CUSTOMER)
+    event = create_event_in_service(session)
+
+    forbidden_add = client.post(
+        f"/api/events/{event.id}/add-seats",
+        json={"additional_seats": 2},
+        headers=customer_headers,
+    )
+    invalid_add = client.post(
+        f"/api/events/{event.id}/add-seats",
+        json={"additional_seats": 0},
+        headers=create_identity(session, UserRole.ADMIN),
+    )
+
+    assert forbidden_add.status_code == 403
+    assert invalid_add.status_code == 422
 
 
 def test_only_admin_can_create_update_or_delete_events(

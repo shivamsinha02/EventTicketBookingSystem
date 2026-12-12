@@ -109,6 +109,120 @@ def test_customer_can_book_and_total_is_snapshotted_from_event_price(
     assert "user_id" in body
 
 
+def test_assessment_booking_routes_book_list_my_bookings_and_cancel(
+    booking_client: tuple[TestClient, Session],
+) -> None:
+    client, session = booking_client
+    _, headers = create_identity(session)
+    event = create_event(session, total_seats=4)
+
+    invalid_booking = client.post(
+        f"/api/events/{event.id}/book",
+        json={"tickets": 0},
+        headers=headers,
+    )
+    booking = client.post(
+        f"/api/events/{event.id}/book",
+        json={"tickets": 2},
+        headers=headers,
+    )
+    assert booking.status_code == 201
+    booking_id = booking.json()["id"]
+    stored_event = session.get(Event, event.id)
+    assert stored_event is not None
+    stored_event.ticket_price = Decimal("20.00")
+    session.flush()
+    own_bookings = client.get("/api/bookings/me", headers=headers)
+    cancellation = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        headers=headers,
+    )
+    event_after_cancellation = client.get(
+        f"/api/events/{event.id}",
+        headers=headers,
+    )
+
+    assert booking.json()["unit_price"] == "12.50"
+    assert booking.json()["total_price"] == "25.00"
+    assert invalid_booking.status_code == 422
+    assert own_bookings.status_code == 200
+    assert [item["id"] for item in own_bookings.json()] == [booking_id]
+    assert own_bookings.json()[0]["unit_price"] == "12.50"
+    assert own_bookings.json()[0]["total_price"] == "25.00"
+    assert cancellation.status_code == 200
+    assert cancellation.json()["status"] == BookingStatus.CANCELLED.value
+    assert event_after_cancellation.json()["remaining_seats"] == 4
+
+
+def test_assessment_cancel_route_enforces_owner_and_single_cancellation(
+    booking_client: tuple[TestClient, Session],
+) -> None:
+    client, session = booking_client
+    _, owner_headers = create_identity(session)
+    _, other_headers = create_identity(session)
+    _, admin_headers = create_identity(session, UserRole.ADMIN)
+    event = create_event(session)
+    booking = client.post(
+        f"/api/events/{event.id}/book",
+        json={"tickets": 1},
+        headers=owner_headers,
+    )
+    assert booking.status_code == 201
+    booking_id = booking.json()["id"]
+
+    other_cancel = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        headers=other_headers,
+    )
+    admin_cancel = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        headers=admin_headers,
+    )
+    owner_cancel = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        headers=owner_headers,
+    )
+    repeated_cancel = client.post(
+        f"/api/bookings/{booking_id}/cancel",
+        headers=owner_headers,
+    )
+    admin_book = client.post(
+        f"/api/events/{event.id}/book",
+        json={"tickets": 1},
+        headers=admin_headers,
+    )
+
+    assert other_cancel.status_code == 403
+    assert admin_cancel.status_code == 403
+    assert owner_cancel.status_code == 200
+    assert repeated_cancel.status_code == 409
+    assert admin_book.status_code == 403
+
+
+def test_assessment_cancel_route_rejects_cancellation_after_event_start(
+    booking_client: tuple[TestClient, Session],
+) -> None:
+    client, session = booking_client
+    _, headers = create_identity(session)
+    event = create_event(session)
+    booking = client.post(
+        f"/api/events/{event.id}/book",
+        json={"tickets": 1},
+        headers=headers,
+    ).json()
+    session_event = session.get(Event, event.id)
+    assert session_event is not None
+    session_event.starts_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    session.flush()
+
+    response = client.post(
+        f"/api/bookings/{booking['id']}/cancel",
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+
 def test_booking_create_requires_customer_and_authentication(
     booking_client: tuple[TestClient, Session],
 ) -> None:
@@ -377,8 +491,8 @@ def test_concurrent_booking_requests_cannot_oversell_postgresql() -> None:
         with TestClient(app) as client:
             barrier.wait(timeout=10)
             response = client.post(
-                "/bookings",
-                json={"event_id": str(event_id), "tickets": 1},
+                f"/api/events/{event_id}/book",
+                json={"tickets": 1},
                 headers=headers,
             )
             return response.status_code
