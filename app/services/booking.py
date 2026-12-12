@@ -67,6 +67,14 @@ class BookingService:
                 raise NotFoundError("Booking not found.")
             return booking
 
+    def get_user_booking(
+        self, session: Session, booking_id: UUID, *, user_id: UUID
+    ) -> Booking:
+        booking = self.get_booking(session, booking_id)
+        if booking.user_id != user_id:
+            raise PermissionDeniedError("Only the booking owner can view it.")
+        return booking
+
     def list_user_bookings(
         self,
         session: Session,
