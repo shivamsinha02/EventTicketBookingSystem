@@ -1,10 +1,12 @@
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
-from app.models import Booking, Event
+from app.models import Booking, BookingStatus, Event, EventStatus
 from app.schemas import EventCreate, EventUpdate
 from app.services.exceptions import ConflictError, NotFoundError, violated_constraint
 from app.services.inventory import confirmed_ticket_count, remaining_seats
@@ -13,6 +15,56 @@ from app.services.transactions import service_transaction
 
 
 class EventService:
+    @staticmethod
+    def _event_conditions(
+        *,
+        category: str | None,
+        search: str | None,
+        starts_after: datetime | None,
+        starts_before: datetime | None,
+        status: EventStatus | None,
+        published_only: bool,
+    ) -> list[ColumnElement[bool]]:
+        conditions: list[ColumnElement[bool]] = []
+        if category is not None:
+            conditions.append(func.lower(Event.category) == category.strip().lower())
+        if search is not None:
+            search_term = f"%{search.strip()}%"
+            conditions.append(
+                or_(
+                    Event.name.ilike(search_term),
+                    Event.description.ilike(search_term),
+                )
+            )
+        if starts_after is not None:
+            conditions.append(Event.starts_at >= starts_after)
+        if starts_before is not None:
+            conditions.append(Event.starts_at < starts_before)
+        if status is not None:
+            conditions.append(Event.status == status)
+        elif published_only:
+            conditions.append(Event.status == EventStatus.PUBLISHED)
+        return conditions
+
+    @staticmethod
+    def _inventory_select() -> Select[tuple[Event, int]]:
+        confirmed_bookings = (
+            select(
+                Booking.event_id.label("event_id"),
+                func.sum(Booking.tickets).label("tickets"),
+            )
+            .where(Booking.status == BookingStatus.CONFIRMED)
+            .group_by(Booking.event_id)
+            .subquery()
+        )
+        available_seats = (
+            Event.total_seats - func.coalesce(confirmed_bookings.c.tickets, 0)
+        ).label("remaining_seats")
+        return (
+            select(Event, available_seats)
+            .outerjoin(confirmed_bookings, confirmed_bookings.c.event_id == Event.id)
+        )
+
     def create_event(self, session: Session, event_data: EventCreate) -> Event:
         event = Event(**event_data.model_dump())
         try:
@@ -33,18 +85,90 @@ class EventService:
             return event
 
     def list_events(
-        self, session: Session, *, offset: int = 0, limit: int = 20
+        self,
+        session: Session,
+        *,
+        offset: int = 0,
+        limit: int = 20,
+        category: str | None = None,
+        search: str | None = None,
+        starts_after: datetime | None = None,
+        starts_before: datetime | None = None,
+        status: EventStatus | None = None,
+        published_only: bool = False,
     ) -> list[Event]:
         validate_pagination(offset, limit)
+        conditions = self._event_conditions(
+            category=category,
+            search=search,
+            starts_after=starts_after,
+            starts_before=starts_before,
+            status=status,
+            published_only=published_only,
+        )
         with service_transaction(session):
-            return list(
-                session.scalars(
-                    select(Event)
-                    .order_by(Event.starts_at, Event.id)
-                    .offset(offset)
-                    .limit(limit)
-                )
+            statement = (
+                select(Event)
+                .where(*conditions)
+                .order_by(Event.starts_at, Event.id)
+                .offset(offset)
+                .limit(limit)
             )
+            return list(session.scalars(statement))
+
+    def list_events_with_remaining_seats(
+        self,
+        session: Session,
+        *,
+        offset: int = 0,
+        limit: int = 20,
+        category: str | None = None,
+        search: str | None = None,
+        starts_after: datetime | None = None,
+        starts_before: datetime | None = None,
+        status: EventStatus | None = None,
+        published_only: bool = False,
+    ) -> list[tuple[Event, int]]:
+        validate_pagination(offset, limit)
+        conditions = self._event_conditions(
+            category=category,
+            search=search,
+            starts_after=starts_after,
+            starts_before=starts_before,
+            status=status,
+            published_only=published_only,
+        )
+        with service_transaction(session):
+            statement = (
+                self._inventory_select()
+                .where(*conditions)
+                .order_by(Event.starts_at, Event.id)
+                .offset(offset)
+                .limit(limit)
+            )
+            return [
+                (event, int(remaining))
+                for event, remaining in session.execute(statement)
+            ]
+
+    def get_event_with_remaining_seats(
+        self,
+        session: Session,
+        event_id: UUID,
+        *,
+        published_only: bool = False,
+    ) -> tuple[Event, int]:
+        conditions = [Event.id == event_id]
+        if published_only:
+            conditions.append(Event.status == EventStatus.PUBLISHED)
+        with service_transaction(session):
+            result = session.execute(
+                self._inventory_select().where(*conditions)
+            ).one_or_none()
+            if result is None:
+                raise NotFoundError("Event not found.")
+            event, remaining = result
+            return event, int(remaining)
 
     def update_event(
         self, session: Session, event_id: UUID, event_data: EventUpdate

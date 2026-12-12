@@ -98,3 +98,7 @@ class EventResponse(ResponseSchema):
     @classmethod
     def timestamps_to_utc(cls, value: datetime) -> datetime:
         return normalize_utc(value)
+
+
+class EventPublicResponse(EventResponse):
+    remaining_seats: int = Field(ge=0)
