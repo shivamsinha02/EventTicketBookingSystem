@@ -4,7 +4,7 @@ A general-admission ticket booking application with a FastAPI and PostgreSQL
 backend and a React frontend. Customers can find events, book tickets, and
 manage their own bookings. Administrators can manage events and capacity.
 
-LIVE DEMO: https://event-ticket-booking-frontend-6ty7.onrender.com/?utm_source=chatgpt.com
+LIVE DEMO: https://event-ticket-booking-frontend-6ty7.onrender.com/login
 
 ## Problem statement and objectives
 
