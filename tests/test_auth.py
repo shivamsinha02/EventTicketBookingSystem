@@ -41,6 +41,30 @@ def auth_client() -> Iterator[tuple[TestClient, Session]]:
         connection.close()
 
 
+@pytest.fixture
+def auth_client_with_fresh_sessions() -> Iterator[TestClient]:
+    connection = engine.connect()
+    transaction = connection.begin()
+
+    def override_get_db() -> Iterator[Session]:
+        with Session(
+            bind=connection,
+            join_transaction_mode="create_savepoint",
+            expire_on_commit=False,
+        ) as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        if transaction.is_active:
+            transaction.rollback()
+        connection.close()
+
+
 def register_user(
     client: TestClient,
     *,
@@ -88,6 +112,7 @@ def test_registration_returns_safe_user_response_and_normalizes_email(
     assert user is not None
     assert user.hashed_password != "correct-horse-battery"
     assert verify_password("correct-horse-battery", user.hashed_password)
+    assert login(client, email, "correct-horse-battery").status_code == 200
 
 
 def test_assessment_auth_routes_support_api_prefix(
@@ -146,10 +171,10 @@ def test_registration_does_not_allow_role_escalation(
     assert response.status_code == 422
 
 
-def test_login_issues_bearer_token_and_current_user_response_is_safe(
-    auth_client: tuple[TestClient, Session],
+def test_registration_and_login_work_across_fresh_database_sessions(
+    auth_client_with_fresh_sessions: TestClient,
 ) -> None:
-    client, _ = auth_client
+    client = auth_client_with_fresh_sessions
     user = register_user(client)
 
     response = login(client, str(user["email"]), "correct-horse-battery")
@@ -163,6 +188,31 @@ def test_login_issues_bearer_token_and_current_user_response_is_safe(
     assert current_user.status_code == 200
     assert current_user.json()["id"] == user["id"]
     assert "hashed_password" not in current_user.json()
+
+
+def test_admin_can_log_in_and_receive_admin_identity(
+    auth_client: tuple[TestClient, Session],
+) -> None:
+    client, session = auth_client
+    email = f"admin-{uuid4().hex}@example.com"
+    session.add(
+        User(
+            email=email,
+            hashed_password=hash_password("correct-horse-battery"),
+            role=UserRole.ADMIN,
+        )
+    )
+    session.flush()
+
+    response = login(client, email, "correct-horse-battery")
+
+    assert response.status_code == 200
+    current_user = client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    )
+    assert current_user.status_code == 200
+    assert current_user.json()["role"] == UserRole.ADMIN.value
 
 
 def test_login_rejects_wrong_credentials_without_registration_length_validation(
